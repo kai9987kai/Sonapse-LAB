@@ -47,6 +47,9 @@ PARETO_ARM_IDS: tuple[str, ...] = (
     'frontier_observers',
     'dendritic_oscillatory',
     'neural_graft',
+    'ufwm',
+    'custom_neurons',
+    'connectome_learning',
 )
 _WALLCLOCK_KEYS = frozenset({
     'measured_wallclock_ms',
@@ -229,10 +232,13 @@ def active_subsystem_list(config: SynapseConfig) -> list[str]:
     for flag in flag_names:
         if getattr(config, flag, False):
             names.append(flag)
-    for sub in ('dsag', 'neuroweave', 'frontier'):
+    for sub in ('dsag', 'neuroweave', 'frontier', 'ufwm'):
         spec = getattr(config, sub, None)
         if spec is not None and getattr(spec, 'enabled', False):
             names.append(sub)
+    for opt_bool in ('custom_neurons', 'connectome_learning'):
+        if getattr(config, opt_bool, None) is True:
+            names.append(opt_bool)
     return names
 
 
@@ -262,6 +268,13 @@ def _build_pareto_arm_config(
         return SynapseConfig(**base, dendritic_ltc=True, oscillatory_coherence=True)
     if arm_id == 'neural_graft':
         return SynapseConfig(**base, neural_graft=True, active_training=True)
+    if arm_id == 'ufwm':
+        from .ufwm.spec import UFWMSpecV1
+        return SynapseConfig(**base, ufwm=UFWMSpecV1.max_preset(seed=seed))
+    if arm_id == 'custom_neurons':
+        return SynapseConfig(**base, custom_neurons=True)
+    if arm_id == 'connectome_learning':
+        return SynapseConfig(**base, connectome_learning=True)
     raise ValueError(f'unknown pareto arm: {arm_id!r}; supported: {PARETO_ARM_IDS}')
 
 

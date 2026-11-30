@@ -1917,7 +1917,8 @@ def _handle_learning_trainable_sleep(payload: Dict[str, Any]) -> Dict[str, Any]:
 def _handle_memory_fast_weights(payload: Dict[str, Any]) -> Dict[str, Any]:
     from .fast_weight_memory import UniversalFastWeightMemory
     mem = UniversalFastWeightMemory(in_dim=32, out_dim=32, seed=int(payload.get('seed', 42)))
-    x = torch.randn(32)
+    gen = torch.Generator(device='cpu').manual_seed(int(payload.get('seed', 42)) + 13)
+    x = torch.randn(32, generator=gen)
     res = mem.step_and_update(x, surprisal=float(payload.get('surprisal', 0.5)), adapt=True)
     return {
         'status': 'ok',
@@ -1927,6 +1928,57 @@ def _handle_memory_fast_weights(payload: Dict[str, Any]) -> Dict[str, Any]:
         'inner_loss': res['inner_loss'],
         'memory_norm': res['memory_norm'],
         'summary': mem.summary(),
+    }
+
+
+def _handle_memory_ufwm_v2(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from .ufwm import UFWMSpecV1, UniversalFastWeightEngine, verify_chunk_wy_equivalence
+    seed = int(payload.get('seed', 7))
+    mode = str(payload.get('mode', 'hybrid_universal'))
+    spec = UFWMSpecV1(enabled=True, mode=mode, seed=seed, ramp_steps=4, gain=0.05)
+    eng = UniversalFastWeightEngine(input_dim=32, output_dim=32, spec=spec)
+    gen = torch.Generator(device='cpu').manual_seed(seed + 19)
+    x = torch.randn(32, generator=gen)
+    _, diag = eng.step(x, surprisal=float(payload.get('surprisal', 0.5)), advance=True, adapt=True)
+    wy = verify_chunk_wy_equivalence(chunk_len=12, key_dim=8, value_dim=8, seed=seed)
+    return {
+        'status': 'ok',
+        'scope': 'multi-head MIRAS + Gated DeltaNet-2 + Residual Titans-MLP universal fast-weight memory',
+        'consumer': 'neuromodulated graft-bus fast-weight recall and chunkwise WY parallel adaptation',
+        'summary': diag,
+        'chunk_wy_equivalence': wy,
+    }
+
+
+def _handle_structural_custom_neuron_foundry(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from .custom_neurons import CustomNeuronFoundryGraft, custom_neuron_catalog
+    seed = int(payload.get('seed', 7))
+    graft = CustomNeuronFoundryGraft(input_dim=32, units_per_family=6, seed=seed)
+    gen = torch.Generator(device='cpu').manual_seed(seed + 23)
+    r = torch.randn(32, generator=gen)
+    _, summary = graft.step(r, advance=True, adapt=True)
+    return {
+        'status': 'ok',
+        'scope': 'heterogeneous 6-family synthetic and biophysical custom neuron foundry graft',
+        'consumer': 'additive zero-init residual neuron graft and multi-regime temporal/spectral computation',
+        'catalog_count': len(custom_neuron_catalog()),
+        'summary': summary,
+    }
+
+
+def _handle_learning_connectome_learning_suite(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from .connectome_learning import ConnectomeLearningOrchestrator, connectome_learning_catalog
+    seed = int(payload.get('seed', 7))
+    orch = ConnectomeLearningOrchestrator(dim=32, seed=seed)
+    gen = torch.Generator(device='cpu').manual_seed(seed + 29)
+    p = torch.randn(32, generator=gen)
+    summary = orch.observe_transition(p, reward=float(payload.get('reward', 0.4)), learn=True)
+    return {
+        'status': 'ok',
+        'scope': 'prospective NACA, spectral Newton-Schulz, symbiotic antipode, and polychronous connectome learning',
+        'consumer': 'Dale-compliant continual connectome credit assignment and failure-shielded plasticity',
+        'techniques_count': len(connectome_learning_catalog()),
+        'summary': summary,
     }
 
 
@@ -2008,6 +2060,9 @@ _REGISTRY: Dict[str, Dict[str, Any]] = {
     'learning.continual_backprop': {'id': 'learning.continual_backprop', 'family': 'learning', 'name': 'Continual Backpropagation Engine', 'description': 'Utility-driven mature neuron replacement, zeroing stale Adam moments and preserving Dale constraints.', 'scope': 'continual backpropagation and utility-guided neuron replacement', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'neurons': {'type': 'integer'}}}, 'example': {'neurons': 16}, 'handler': _handle_learning_continual_backprop},
     'learning.trainable_sleep': {'id': 'learning.trainable_sleep', 'family': 'learning', 'name': 'Trainable Sleep Consolidation', 'description': 'Multi-objective offline student-teacher distillation with task, replay, and parameter regularization losses.', 'scope': 'trainable sleep consolidation with multi-objective student distillation', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'memories': {'type': 'integer'}}}, 'example': {'memories': 8}, 'handler': _handle_learning_trainable_sleep},
     'memory.fast_weights': {'id': 'memory.fast_weights', 'family': 'memory', 'name': 'Universal Fast-Weight Memory (uTTT & Titans)', 'description': 'Shared associative fast-weight memory matrix with self-supervised test-time gradient adaptation.', 'scope': 'shared neural fast-weight memory with universal test-time training', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'surprisal': {'type': 'number'}}}, 'example': {'surprisal': 0.5}, 'handler': _handle_memory_fast_weights},
+    'memory.ufwm_v2': {'id': 'memory.ufwm_v2', 'family': 'memory', 'name': 'UFWM v2 (MIRAS + Gated DeltaNet-2 + Residual Titans-MLP)', 'description': 'Multi-head decoupled channel-wise erase/write fast-weight memory with surprise momentum, parallel WY solver, and nonlinear Titans-MLP residual.', 'scope': 'multi-head MIRAS + Gated DeltaNet-2 + Residual Titans-MLP universal fast-weight memory', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'mode': {'type': 'string'}, 'surprisal': {'type': 'number'}}}, 'example': {'mode': 'hybrid_universal', 'surprisal': 0.5}, 'handler': _handle_memory_ufwm_v2},
+    'structural.custom_neuron_foundry': {'id': 'structural.custom_neuron_foundry', 'family': 'structural', 'name': 'Custom Neuron Foundry (6 Families)', 'description': 'Additive bank of 6 custom neuron types: Synapto-Somatic Engram, Tri-Soma Prospective, Polychronous Myelin, Hopf Resonator, Astrocytic Metabolic, and Hyperbolic Dendrite.', 'scope': 'heterogeneous 6-family synthetic and biophysical custom neuron foundry graft', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'seed': {'type': 'integer'}}}, 'example': {'seed': 7}, 'handler': _handle_structural_custom_neuron_foundry},
+    'learning.connectome_learning_suite': {'id': 'learning.connectome_learning_suite', 'family': 'learning', 'name': 'Connectome Learning Suite (4 Engines)', 'description': 'Prospective NACA, Laplacian-Preconditioned Newton-Schulz, Symbiotic Antipode Null-Space Shield, and Chronotopological Polychronous Consolidation.', 'scope': 'prospective NACA, spectral Newton-Schulz, symbiotic antipode, and polychronous connectome learning', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'reward': {'type': 'number'}}}, 'example': {'reward': 0.4}, 'handler': _handle_learning_connectome_learning_suite},
     'planning.task_value_mpc': {'id': 'planning.task_value_mpc', 'family': 'planning', 'name': 'Task-Aware Value-Guided MPC (Experimental)', 'description': 'Opt-in native-task 40D experience model with value-guided short-horizon MPC, support abstention, and an explicit legacy fallback. Held-out completion promotion criteria were not met; keep disabled by default.', 'scope': 'finite local synthetic-world planning experiment; no general capability or real-world reliability claim', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'task': {'type': 'string'}}}, 'example': {'task': 'forage'}, 'handler': _handle_planning_task_value_mpc},
     'planning.multistep_recurrent': {'id': 'planning.multistep_recurrent', 'family': 'planning', 'name': 'Recurrent Multistep MPC Planner', 'description': 'Multi-step predictive control over recurrent latent trajectories with calibrated epistemic uncertainty penalties.', 'scope': 'recurrent multi-step model predictive control with uncertainty penalties', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'horizons': {'type': 'array'}}}, 'example': {'horizons': [1, 3, 5]}, 'handler': _handle_planning_multistep_recurrent},
     'curriculum.verifiable_relift': {'id': 'curriculum.verifiable_relift', 'family': 'curriculum', 'name': 'Verifiable Curriculum Engine (ReLIFT)', 'description': 'Procedural environment generator with verifiable intermediate subgoals and cryptographic process receipts.', 'scope': 'verifiable procedural environment curriculum with cryptographic process receipts', 'status': 'available', 'input_schema': {'type': 'object', 'properties': {'seed': {'type': 'integer'}}}, 'example': {'seed': 42}, 'handler': _handle_curriculum_verifiable_relift},

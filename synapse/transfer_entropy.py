@@ -64,35 +64,42 @@ class TransferEntropyEngine:
         self.central_hist: List[float] = []
         self.motor_hist: List[float] = []
         self.state = TransferEntropyState()
+        self._origin_cache_key: Optional[Tuple[int, int]] = None
+        self._origin_counts: Optional[np.ndarray] = None
+        self._origin_clamped: Optional[np.ndarray] = None
 
     def _gaussian_mi(self, x: np.ndarray, y: np.ndarray) -> float:
-        """Estimate Gaussian mutual information I(X; Y) = -0.5 * ln(1 - rho^2)."""
-        if len(x) < 4:
+        """Estimate Gaussian mutual information I(X; Y) = -0.5 * ln(1 - rho^2) without 2x2 matrix allocs."""
+        n = len(x)
+        if n < 4:
             return 0.0
-        vx = np.var(x)
-        vy = np.var(y)
-        if vx < 1e-9 or vy < 1e-9:
+        dx = x - (float(x.sum()) / n)
+        dy = y - (float(y.sum()) / n)
+        sxx = float(dx @ dx)
+        syy = float(dy @ dy)
+        if sxx < 1e-9 * n or syy < 1e-9 * n:
             return 0.0
-        corr = float(np.corrcoef(x, y)[0, 1])
+        corr = float(dx @ dy) / math.sqrt(sxx * syy)
         if not math.isfinite(corr):
             return 0.0
-        corr = np.clip(corr, -0.999, 0.999)
-        return float(-0.5 * np.log(1.0 - corr ** 2))
+        corr = max(-0.999, min(0.999, corr))
+        return float(-0.5 * math.log(1.0 - corr * corr))
 
     def _conditional_gaussian_mi(self, y_next: np.ndarray, x: np.ndarray, y: np.ndarray) -> float:
-        """Estimate conditional mutual information I(Y_{t+1}; X_t | Y_t)."""
-        if len(y_next) < 6:
+        """Estimate conditional mutual information I(Y_{t+1}; X_t | Y_t) via direct inner products."""
+        n = len(y_next)
+        if n < 6:
             return 0.0
-        # Linear regression residualization: Y_next_res = Y_next - alpha * Y
-        cov_y = float(np.var(y))
-        if cov_y < 1e-9:
+        dy = y - (float(y.sum()) / n)
+        syy = float(dy @ dy)
+        if syy < 1e-9 * n:
             return self._gaussian_mi(y_next, x)
-        beta_y = float(np.cov(y_next, y)[0, 1] / cov_y)
+        dyn = y_next - (float(y_next.sum()) / n)
+        dx = x - (float(x.sum()) / n)
+        beta_y = float(dyn @ dy) / syy
         y_next_res = y_next - beta_y * y
-
-        beta_x = float(np.cov(x, y)[0, 1] / cov_y)
+        beta_x = float(dx @ dy) / syy
         x_res = x - beta_x * y
-
         return self._gaussian_mi(y_next_res, x_res)
 
     def step(
@@ -109,14 +116,20 @@ class TransferEntropyEngine:
         if n == 0:
             return copy.deepcopy(self.state)
 
-        # Compute regional mean activity: 0=flywire (central), 1=manc (motor), 2=optic-lobe (sensory)
-        mask_central = origins[:n] == 0
-        mask_motor = origins[:n] == 1
-        mask_sensory = origins[:n] == 2
-
-        val_sensory = float(np.mean(act[:n][mask_sensory])) if np.any(mask_sensory) else 0.0
-        val_central = float(np.mean(act[:n][mask_central])) if np.any(mask_central) else 0.0
-        val_motor = float(np.mean(act[:n][mask_motor])) if np.any(mask_motor) else 0.0
+        # Compute regional mean activity via single-pass bincount: 0=flywire (central), 1=manc (motor), 2=optic-lobe (sensory)
+        okey = (id(origin_indices), n)
+        if self._origin_cache_key != okey or self._origin_counts is None or self._origin_clamped is None:
+            valid = (origins[:n] >= 0) & (origins[:n] < 3)
+            clamped = np.where(valid, origins[:n], 3)
+            counts = np.bincount(clamped, minlength=4)[:3]
+            self._origin_clamped = clamped
+            self._origin_counts = counts
+            self._origin_cache_key = okey
+        sums = np.bincount(self._origin_clamped, weights=act[:n], minlength=4)[:3]
+        cnt = self._origin_counts
+        val_central = float(sums[0] / cnt[0]) if cnt[0] > 0 else 0.0
+        val_motor = float(sums[1] / cnt[1]) if cnt[1] > 0 else 0.0
+        val_sensory = float(sums[2] / cnt[2]) if cnt[2] > 0 else 0.0
 
         if learn or len(self.sensory_hist) < self.buffer_size:
             self.sensory_hist.append(val_sensory)

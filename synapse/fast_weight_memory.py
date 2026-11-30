@@ -34,16 +34,15 @@ class UniversalFastWeightMemory(nn.Module):
         self.lr_base = learning_rate
         self.decay_rate = decay_rate
 
-        # Key and Value projections for inner self-supervised task
-        self.phi_proj = nn.Linear(in_dim, in_dim, bias=False)
-        self.psi_proj = nn.Linear(in_dim, out_dim, bias=False)
-        self.gate_proj = nn.Linear(in_dim, out_dim)
-
-        # Initialize projections deterministically
-        torch.manual_seed(seed)
-        nn.init.orthogonal_(self.phi_proj.weight)
-        nn.init.orthogonal_(self.psi_proj.weight)
-        nn.init.zeros_(self.gate_proj.bias)
+        # Key and Value projections for inner self-supervised task (isolated from global RNG)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(seed)
+            self.phi_proj = nn.Linear(in_dim, in_dim, bias=False)
+            self.psi_proj = nn.Linear(in_dim, out_dim, bias=False)
+            self.gate_proj = nn.Linear(in_dim, out_dim)
+            nn.init.orthogonal_(self.phi_proj.weight)
+            nn.init.orthogonal_(self.psi_proj.weight)
+            nn.init.zeros_(self.gate_proj.bias)
 
         # Fast-weight memory matrix M [out_dim, in_dim]
         # Registered as buffer (adapted online at test time, not updated by offline backward pass)
@@ -155,3 +154,18 @@ class UniversalFastWeightMemory(nn.Module):
         self.psi_proj.weight.data.copy_(torch.tensor(state['psi_weight'], dtype=torch.float32))
         self.gate_proj.weight.data.copy_(torch.tensor(state['gate_weight'], dtype=torch.float32))
         self.gate_proj.bias.data.copy_(torch.tensor(state['gate_bias'], dtype=torch.float32))
+
+
+# Additive re-exports for Universal Fast-Weight Memory v2 (MIRAS + Gated DeltaNet-2 + Titans-MLP)
+from .ufwm import (  # noqa: E402
+    UFWM_MODES,
+    UFWM_SPEC_SCHEMA,
+    UFWMSpecV1,
+    UFWMBusChannel,
+    UniversalFastWeightEngine,
+    chunk_wy_gated_delta,
+    run_ufwm_benchmark,
+    sequential_gated_delta_reference,
+    verify_chunk_wy_equivalence,
+)
+

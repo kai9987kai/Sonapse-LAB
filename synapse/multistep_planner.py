@@ -57,13 +57,19 @@ class RecurrentLatentDynamics(nn.Module):
     def encode(self, obs: torch.Tensor) -> torch.Tensor:
         return torch.tanh(self.encoder(obs))
 
-    def step(self, z: torch.Tensor, a: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def step(
+        self,
+        z: torch.Tensor,
+        a: torch.Tensor,
+        *,
+        compute_obs: bool = True,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, Optional[torch.Tensor], torch.Tensor]:
         """Forward 1 latent step: returns (z_next, r_pred, term_prob, obs_rays, uncertainty)."""
         z_next = self.transition(a, z)
         rew_in = torch.cat([z_next, a], dim=-1)
         r_pred = self.reward_head(rew_in).squeeze(-1)
         term_prob = torch.sigmoid(self.term_head(z_next)).squeeze(-1)
-        obs_rays = torch.sigmoid(self.obs_decoder(z_next))
+        obs_rays = torch.sigmoid(self.obs_decoder(z_next)) if compute_obs else None
         log_var = self.uncertainty_head(z_next)
         uncertainty = torch.exp(torch.clamp(log_var, -3.0, 3.0)).mean(dim=-1)
         return z_next, r_pred, term_prob, obs_rays, uncertainty
@@ -165,46 +171,33 @@ class MultistepRecurrentPlanner:
             cand_0 = np.tile(baseline_action.reshape(1, -1), (H, 1))
             candidate_trajs.append(cand_0)
 
-            # Candidates 1..K-1: local stochastic perturbations
+            # Candidates 1..K-1: local stochastic perturbations (exact RNG draw order preserved)
             for _ in range(self.num_candidates - 1):
                 pert = self.rng.normal(0.0, 0.25, size=(H, self.action_dim)).astype(np.float32)
                 cand = np.clip(cand_0 + pert, -1.0, 1.0)
                 candidate_trajs.append(cand)
 
-            scores = []
-            trajectories_diag = []
+            # Vectorized batched rollout across all K candidates simultaneously (skipping unused obs_decoder)
+            k_count = len(candidate_trajs)
+            traj_batch = torch.from_numpy(np.stack(candidate_trajs, axis=0).astype(np.float32, copy=False))  # [K, H, A]
+            z_batch = z_0.expand(k_count, -1).contiguous()
+            scores_t = torch.zeros(k_count, dtype=torch.float64)
 
-            for k, traj in enumerate(candidate_trajs):
-                z = z_0.clone()
-                traj_score = 0.0
-                step_records = []
+            for tau in range(H):
+                a_tau = traj_batch[:, tau, :]
+                z_batch, r_pred, term_prob, _, uncert = self.model.step(z_batch, a_tau, compute_obs=False)
+                penalized_r = (
+                    r_pred.to(torch.float64)
+                    - self.beta_unc * uncert.to(torch.float64)
+                    - self.lambda_term * term_prob.to(torch.float64)
+                )
+                scores_t += (self.gamma ** tau) * penalized_r
 
-                for tau in range(H):
-                    a_tau = torch.as_tensor(traj[tau], dtype=torch.float32).unsqueeze(0)
-                    z, r_pred, term_prob, _, uncert = self.model.step(z, a_tau)
-
-                    r_val = float(r_pred.item())
-                    u_val = float(uncert.item())
-                    d_val = float(term_prob.item())
-
-                    # Uncertainty & termination penalization
-                    penalized_r = r_val - self.beta_unc * u_val - self.lambda_term * d_val
-                    traj_score += (self.gamma ** tau) * penalized_r
-
-                    step_records.append({
-                        'tau': tau,
-                        'r_pred': r_val,
-                        'uncert': u_val,
-                        'term_prob': d_val
-                    })
-
-                scores.append(traj_score)
-                trajectories_diag.append(step_records)
-
+            scores = scores_t.tolist()
             best_idx = int(np.argmax(scores))
             best_action = candidate_trajs[best_idx][0]  # Take first action of best sequence
-            baseline_score = scores[0]
-            best_score = scores[best_idx]
+            baseline_score = float(scores[0])
+            best_score = float(scores[best_idx])
             gain = best_score - baseline_score
 
         return {

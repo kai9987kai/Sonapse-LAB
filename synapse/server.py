@@ -508,6 +508,34 @@ class Workbench:
             if path=='/api/fast_weight/status':
                 agent=self.runtime.agent
                 return agent.fast_weight_memory.get_metrics() if (hasattr(agent, 'fast_weight_memory') and agent.fast_weight_memory) else {'enabled': False}
+            if path=='/api/ufwm/status':
+                from .ufwm import UFWM_MODES
+                agent=self.runtime.agent
+                ch=getattr(agent, 'ufwm_channel', None)
+                return {
+                    'enabled': bool(ch is not None and ch.enabled),
+                    'modes': list(UFWM_MODES),
+                    'telemetry': ch.get_telemetry_dict(include_timing=True) if ch is not None else None,
+                    'legacy_fast_weight': agent.fast_weight_memory.get_metrics() if getattr(agent, 'fast_weight_memory', None) is not None else {'enabled': False},
+                }
+            if path=='/api/neurons/catalog':
+                from .custom_neurons import custom_neuron_catalog
+                ch=getattr(self.runtime.agent, 'custom_neuron_channel', None)
+                cat=custom_neuron_catalog()
+                return {
+                    'count': len(cat),
+                    'families': cat,
+                    'live_graft': ch.get_telemetry_dict() if ch is not None else {'enabled': False},
+                }
+            if path=='/api/connectome-learning/catalog':
+                from .connectome_learning import connectome_learning_catalog
+                orch=getattr(self.runtime.agent, 'connectome_learning_orch', None)
+                cat=connectome_learning_catalog()
+                return {
+                    'count': len(cat),
+                    'techniques': cat,
+                    'live_orchestrator': orch.summary() if orch is not None else {'enabled': False},
+                }
             if path=='/api/self_model/status':
                 agent=self.runtime.agent
                 return agent.self_model.summary() if (hasattr(agent, 'self_model') and agent.self_model) else {'enabled': False}
@@ -1362,6 +1390,22 @@ class Workbench:
                     with torch.no_grad():
                         agent.brain.graft_w.copy_(scaled_w)
                 return {'status': 'completed', **receipt.to_dict()}
+            if path=='/api/ufwm/benchmark':
+                from .ufwm import run_ufwm_benchmark
+                steps = integer(data.get('steps', 48), 'steps', 16, 256)
+                seed = integer(data.get('seed', 7), 'seed', 0, 2**31 - 1)
+                return run_ufwm_benchmark(seeds=(seed, seed + 4), steps=steps)
+            if path=='/api/neurons/benchmark':
+                from .custom_neurons import run_custom_neuron_benchmark
+                steps = integer(data.get('steps', 60), 'steps', 24, 240)
+                units = integer(data.get('units', 12), 'units', 4, 64)
+                seed = integer(data.get('seed', 7), 'seed', 0, 2**31 - 1)
+                return run_custom_neuron_benchmark(seeds=(seed, seed + 4), steps=steps, units=units)
+            if path=='/api/connectome-learning/benchmark':
+                from .connectome_learning import run_connectome_learning_benchmark
+                steps = integer(data.get('steps', 48), 'steps', 24, 256)
+                seed = integer(data.get('seed', 7), 'seed', 0, 2**31 - 1)
+                return run_connectome_learning_benchmark(seeds=(seed, seed + 4), steps=steps)
         raise KeyError('unknown API endpoint')
 
 def create_server(host='127.0.0.1',port=8765,runtime=None,config=None,output_root=None,workbench=None):

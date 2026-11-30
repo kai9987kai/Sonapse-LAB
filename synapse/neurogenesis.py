@@ -38,6 +38,8 @@ class ConnectomeNeurogenesisEngine:
 
     _COVARIANCE_TEMP_BYTES = 8 * 1024 * 1024
     _COVARIANCE_MAX_BLOCK_ROWS = 256
+    _DEFERRED_MIN_NEURONS = 512
+    _DEFERRED_FLUSH_BATCH = 24
 
     def __init__(
         self,
@@ -58,20 +60,67 @@ class ConnectomeNeurogenesisEngine:
         # Running rate covariance accumulator [N, N]
         self.rate_mean = np.zeros(num_neurons, dtype=np.float32)
         self._rate_cov = np.zeros((num_neurons, num_neurons), dtype=np.float32)
+        self._pending_deltas: List[np.ndarray] = []
+        self._pending_n: int = 0
         self._cov_upper_bound = 0.0
         self._row_upper_bound = np.zeros(num_neurons, dtype=np.float32)
         self._bounds_valid = True
         self.stats = NeurogenesisStats()
         self.activity_steps = 0
 
+    def _flush_pending_covariance(self) -> None:
+        """Apply queued rank-1 updates in one cache-blocked BLAS-3 addmm_ pass."""
+        if not self._pending_deltas:
+            return
+        pending = self._pending_deltas
+        n = self._pending_n
+        self._pending_deltas = []
+        self._pending_n = 0
+        k = len(pending)
+        decay = float(self.covariance_decay)
+        coefficient = 1.0 - decay
+        if (
+            n > 0
+            and self._rate_cov.dtype == np.float32
+            and self._rate_cov.flags['C_CONTIGUOUS']
+        ):
+            cov_t = torch.from_numpy(self._rate_cov[:n, :n])
+            if k == 1:
+                d_t = torch.from_numpy(pending[0])
+                cov_t.addr_(d_t, d_t, beta=decay, alpha=coefficient)
+            else:
+                mat = np.empty((n, k), dtype=np.float32)
+                for idx, vec in enumerate(pending):
+                    scale = math.sqrt(coefficient * (decay ** (k - 1 - idx)))
+                    np.multiply(vec, np.float32(scale), out=mat[:, idx])
+                d_mat = torch.from_numpy(mat)
+                cov_t.addmm_(d_mat, d_mat.T, beta=decay ** k, alpha=1.0)
+        else:
+            for vec in pending:
+                scaled_delta = vec * np.float32(coefficient)
+                block_rows = max(1, min(
+                    self._COVARIANCE_MAX_BLOCK_ROWS,
+                    self._COVARIANCE_TEMP_BYTES // max(1, n * np.dtype(np.float32).itemsize),
+                    n,
+                ))
+                for start in range(0, n, block_rows):
+                    stop = min(n, start + block_rows)
+                    covariance_block = self._rate_cov[start:stop, :n]
+                    np.multiply(covariance_block, decay, out=covariance_block)
+                    covariance_delta = scaled_delta[start:stop, None] * vec[None, :]
+                    np.add(covariance_block, covariance_delta, out=covariance_block)
+
     @property
     def rate_cov(self) -> np.ndarray:
         # External callers may mutate the returned array in place (e.g. direct tests).
+        self._flush_pending_covariance()
         self._bounds_valid = False
         return self._rate_cov
 
     @rate_cov.setter
     def rate_cov(self, value: np.ndarray) -> None:
+        self._pending_deltas.clear()
+        self._pending_n = 0
         self._rate_cov = value
         self._bounds_valid = False
 
@@ -90,19 +139,35 @@ class ConnectomeNeurogenesisEngine:
         self.rate_mean[:n] += 0.05 * delta
         decay = float(self.covariance_decay)
         coefficient = 1.0 - decay
-        # Zero-temporary fused SIMD rank-one update via PyTorch addr_ when backed by
-        # float32 contiguous storage; falls back to bounded-block NumPy otherwise.
+        # For large connectomes (N >= 512), batch rank-1 updates into BLAS-3 addmm_
+        # to eliminate per-step N^2 DRAM streaming when covariance is below sprouting threshold.
         if (
+            n >= self._DEFERRED_MIN_NEURONS
+            and self._rate_cov.dtype == np.float32
+            and self._rate_cov.flags['C_CONTIGUOUS']
+        ):
+            if self._pending_deltas and self._pending_n != n:
+                self._flush_pending_covariance()
+            delta_f32 = np.ascontiguousarray(delta, dtype=np.float32).copy()
+            self._pending_n = n
+            self._pending_deltas.append(delta_f32)
+            if len(self._pending_deltas) >= self._DEFERRED_FLUSH_BATCH:
+                self._flush_pending_covariance()
+        elif (
             n > 0
             and self._rate_cov.dtype == np.float32
             and self._rate_cov.flags['C_CONTIGUOUS']
         ):
+            if self._pending_deltas:
+                self._flush_pending_covariance()
             delta_f32 = np.ascontiguousarray(delta, dtype=np.float32)
             delta_t = torch.from_numpy(delta_f32)
             torch.from_numpy(self._rate_cov[:n, :n]).addr_(
                 delta_t, delta_t, beta=decay, alpha=coefficient
             )
         else:
+            if self._pending_deltas:
+                self._flush_pending_covariance()
             delta_f32 = np.asarray(delta, dtype=np.float32)
             scaled_delta = delta_f32 * np.float32(coefficient)
             block_rows = max(1, min(
@@ -248,6 +313,7 @@ class ConnectomeNeurogenesisEngine:
             # Exact upper-bound skip: if the proven maximum entry is < 0.01,
             # no candidate pair can qualify and we avoid scanning N^2 entries.
             if not (self._bounds_valid and self._cov_upper_bound < 0.01):
+                self._flush_pending_covariance()
                 cov_mat = self._rate_cov[:n, :n]
                 use_row_filter = (
                     self._bounds_valid
@@ -357,6 +423,7 @@ class ConnectomeNeurogenesisEngine:
         return event_record
 
     def export_state(self) -> Dict[str, Any]:
+        self._flush_pending_covariance()
         return {
             'rate_mean': self.rate_mean.copy(),
             'rate_cov': self._rate_cov.copy(),
@@ -366,6 +433,8 @@ class ConnectomeNeurogenesisEngine:
         }
 
     def import_state(self, d: Dict[str, Any]) -> None:
+        self._pending_deltas.clear()
+        self._pending_n = 0
         if 'rate_mean' in d:
             self.rate_mean = np.array(d['rate_mean'], dtype=np.float32)
         if 'rate_cov' in d:

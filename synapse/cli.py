@@ -20,6 +20,9 @@ def main(argv=None):
     parser.add_argument('--dsag-config',type=Path,help='load an explicit DSAGSpecV1 YAML/JSON configuration')
     parser.add_argument('--neuroweave',dest='neuroweave_enabled',action=argparse.BooleanOptionalAction,default=None,help='opt in to the NEUROWEAVE residual channel for run, train and serve (off by default)')
     parser.add_argument('--neuroweave-config',dest='neuroweave_config',type=Path,help='load an explicit NeuroWeaveSpecV1 JSON configuration (sets SynapseConfig.neuroweave)')
+    parser.add_argument('--ufwm',dest='ufwm_enabled',action=argparse.BooleanOptionalAction,default=None,help='opt in to Universal Fast-Weight Memory v2 (MIRAS + Gated DeltaNet-2 + Residual Titans-MLP)')
+    parser.add_argument('--custom-neurons',dest='custom_neurons_enabled',action='store_true',default=False,help='opt in to the 6-family Custom Neuron Foundry residual graft')
+    parser.add_argument('--connectome-learning',dest='connectome_learning_enabled',action='store_true',default=False,help='opt in to the 4-engine Connectome Learning Suite')
     from .frontier.cli_commands import register_frontier_cli
     register_frontier_cli(parser)
     parser.add_argument('--programmed-connectome',action='store_true',help='bind the verified 128-neuron MaleCNS sparse prior')
@@ -145,6 +148,17 @@ def main(argv=None):
     p.add_argument('--steps',type=int,default=12)
     p.add_argument('--learn',action='store_true',default=False)
     p.add_argument('--arms',nargs='+',default=None)
+    p=sub.add_parser('ufwm',help='Universal Fast-Weight Memory v2 inspection and benchmarks')
+    p.add_argument('ufwm_action',choices=['status','smoke','benchmark','chunk-equiv'],nargs='?',default='status')
+    p.add_argument('--steps',dest='ufwm_steps',type=int,default=48)
+    p.add_argument('--mode',dest='ufwm_mode',default='hybrid_universal')
+    p=sub.add_parser('neuron-foundry',help='6-family Custom Neuron Foundry catalog and benchmarks')
+    p.add_argument('neuron_action',choices=['catalog','smoke','benchmark'],nargs='?',default='catalog')
+    p.add_argument('--steps',dest='neuron_steps',type=int,default=60)
+    p.add_argument('--units',dest='neuron_units',type=int,default=12)
+    p=sub.add_parser('connectome-learning',help='4-engine Connectome Learning Suite catalog and benchmarks')
+    p.add_argument('cl_action',choices=['catalog','smoke','benchmark'],nargs='?',default='catalog')
+    p.add_argument('--steps',dest='cl_steps',type=int,default=48)
     args=parser.parse_args(argv)
     try:
         total=args.total_neurons if args.total_neurons is not None else (9000 if args.nodes is None else None)
@@ -177,6 +191,13 @@ def main(argv=None):
                 modules=args.frontier_modules,graft_optimizer=args.frontier_graft_optimizer)
             if frontier_spec is not None:
                 config=replace(config,frontier=frontier_spec)
+        if args.ufwm_enabled is not None:
+            from .ufwm.spec import UFWMSpecV1
+            config=replace(config,ufwm=UFWMSpecV1.max_preset(seed=args.seed) if args.ufwm_enabled else UFWMSpecV1(enabled=False,seed=args.seed))
+        if args.custom_neurons_enabled:
+            config=replace(config,custom_neurons=True)
+        if args.connectome_learning_enabled:
+            config=replace(config,connectome_learning=True)
         if args.command=='serve' and args.nodes is None and not getattr(args, 'frontier_all', False):
             import os
             config=replace(config,
@@ -687,6 +708,63 @@ def main(argv=None):
                     dev = CommunicationDevelopmentEngine(initial_level=0)
                     promoted, reason = dev.evaluate_promotion(1, held_out_score_delta=0.15, cost_penalty=0.02)
                     result = {'current_level': dev.current_level, 'promoted': promoted, 'reason': reason, 'allowed_protocols': dev.get_allowed_protocols()}
+            elif args.command=='ufwm':
+                from .ufwm import UFWM_MODES, UFWMSpecV1, UniversalFastWeightEngine, run_ufwm_benchmark, verify_chunk_wy_equivalence
+                import torch
+                act_u = args.ufwm_action
+                if act_u == 'status':
+                    spec = UFWMSpecV1.max_preset(seed=args.seed)
+                    result = {'modes': list(UFWM_MODES), 'default_spec': spec.to_dict(), 'spec_digest': spec.spec_digest}
+                elif act_u == 'chunk-equiv':
+                    result = verify_chunk_wy_equivalence(chunk_len=min(64, max(4, args.ufwm_steps)), seed=args.seed)
+                elif act_u == 'smoke':
+                    spec = UFWMSpecV1(enabled=True, mode=args.ufwm_mode, seed=args.seed, ramp_steps=4, gain=0.05)
+                    eng = UniversalFastWeightEngine(input_dim=32, output_dim=32, spec=spec)
+                    gen = torch.Generator(device='cpu').manual_seed(args.seed + 31)
+                    for _ in range(max(1, min(256, args.ufwm_steps))):
+                        eng.step(torch.randn(32, generator=gen), surprisal=0.4, advance=True, adapt=True)
+                    st = eng.export_state()
+                    clone = UniversalFastWeightEngine(input_dim=32, output_dim=32, spec=spec)
+                    clone.import_state(st)
+                    result = {'summary': eng.summary(), 'checkpoint_round_trip': clone.summary() == eng.summary()}
+                else:
+                    result = run_ufwm_benchmark(seeds=(args.seed, args.seed + 4), steps=max(16, min(256, args.ufwm_steps)))
+            elif args.command=='neuron-foundry':
+                from .custom_neurons import CustomNeuronFoundryGraft, custom_neuron_catalog, run_custom_neuron_benchmark
+                import torch
+                act_n = args.neuron_action
+                if act_n == 'catalog':
+                    cat = custom_neuron_catalog()
+                    result = {'count': len(cat), 'families': cat}
+                elif act_n == 'smoke':
+                    graft = CustomNeuronFoundryGraft(input_dim=32, units_per_family=max(2, min(64, args.neuron_units)), seed=args.seed)
+                    gen = torch.Generator(device='cpu').manual_seed(args.seed + 41)
+                    r = torch.randn(32, generator=gen)
+                    out0, _ = graft.step(r, advance=False, adapt=False)
+                    first_zero = bool(torch.count_nonzero(out0).item() == 0)
+                    for _ in range(max(1, min(128, args.neuron_steps))):
+                        graft.step(torch.randn(32, generator=gen), advance=True, adapt=True)
+                    graft.update_from_outcome(0.7, 0.15)
+                    result = {'zero_init_verified': first_zero, 'summary': graft.summary()}
+                else:
+                    result = run_custom_neuron_benchmark(seeds=(args.seed, args.seed + 4), steps=max(24, min(240, args.neuron_steps)), units=max(4, min(64, args.neuron_units)))
+            elif args.command=='connectome-learning':
+                from .connectome_learning import ConnectomeLearningOrchestrator, connectome_learning_catalog, run_connectome_learning_benchmark
+                import torch
+                act_c = args.cl_action
+                if act_c == 'catalog':
+                    cat = connectome_learning_catalog()
+                    result = {'count': len(cat), 'techniques': cat}
+                elif act_c == 'smoke':
+                    orch = ConnectomeLearningOrchestrator(dim=32, seed=args.seed)
+                    gen = torch.Generator(device='cpu').manual_seed(args.seed + 53)
+                    p = torch.randn(32, generator=gen)
+                    zero_init = bool(torch.count_nonzero(orch.propose_residual(p)).item() == 0)
+                    for step_i in range(max(1, min(128, args.cl_steps))):
+                        orch.observe_transition(torch.randn(32, generator=gen), reward=0.5 if step_i % 5 else -0.4, hazard_shock=0.7 if step_i % 5 == 0 else 0.0, learn=True)
+                    result = {'zero_init_verified': zero_init, 'summary': orch.summary()}
+                else:
+                    result = run_connectome_learning_benchmark(seeds=(args.seed, args.seed + 4), steps=max(24, min(256, args.cl_steps)))
         if args.command in ('world-model-cem','dpo-align','unified-eval','coconut-think','multistep-plan','rsi-verify'):
             result={**result,'measured':False,'evidence_kind':'illustrative',
                     'scope':'standalone synthetic inputs; no measured embodied performance; use planning-study or evidence for actual world trials'}
