@@ -61,7 +61,9 @@ class AleatoricUncertaintyHead(nn.Module):
 
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Returns (mean, log_variance)."""
-        out = self.net(x)
+        l0 = self.net[0]
+        l2 = self.net[2]
+        out = F.linear(F.relu(F.linear(x, l0.weight, l0.bias)), l2.weight, l2.bias)
         mu = out[..., :self.out_dim]
         # Clamp log_variance for numerical stability
         log_var = torch.clamp(out[..., self.out_dim:], -6.0, 4.0)
@@ -174,31 +176,67 @@ class OutDistributionDetector:
         self.mean: Optional[np.ndarray] = None
         self.inv_cov: Optional[np.ndarray] = None
         self._fitted = False
+        self._sum = np.zeros(latent_dim, dtype=np.float64)
+        self._gram = np.zeros((latent_dim, latent_dim), dtype=np.float64)
+        self._tracked_len = 0
+        self._updates_since_rebuild = 0
+
+    def _rebuild_moments(self) -> None:
+        if not self.storage:
+            self._sum.fill(0.0)
+            self._gram.fill(0.0)
+            self._tracked_len = 0
+            self._updates_since_rebuild = 0
+            return
+        data64 = np.stack(self.storage, axis=0).astype(np.float64, copy=False)
+        self._sum = data64.sum(axis=0)
+        self._gram = data64.T @ data64
+        self._tracked_len = len(self.storage)
+        self._updates_since_rebuild = 0
 
     def update_support(self, z_batch: np.ndarray):
         """Append observed latent embeddings to empirical support."""
         if z_batch.ndim == 1:
             z_batch = z_batch[np.newaxis, :]
+        # Resynchronize sufficient statistics if storage was replaced externally (e.g. checkpoint restore)
+        if self._tracked_len != len(self.storage):
+            self._rebuild_moments()
         for z in z_batch:
+            z_copy = z.copy()
+            z64 = z_copy.astype(np.float64, copy=False)
             if len(self.storage) < self.max_stored:
-                self.storage.append(z.copy())
+                self.storage.append(z_copy)
+                self._sum += z64
+                self._gram += z64[:, None] * z64[None, :]
+                self._tracked_len += 1
             else:
                 idx = self.rng.integers(0, self.max_stored)
-                self.storage[idx] = z.copy()
+                old64 = self.storage[idx].astype(np.float64, copy=False)
+                self.storage[idx] = z_copy
+                self._sum += z64 - old64
+                self._gram += (z64[:, None] * z64[None, :]) - (old64[:, None] * old64[None, :])
+            self._updates_since_rebuild += 1
+        if self._updates_since_rebuild >= 256:
+            self._rebuild_moments()
         if len(self.storage) >= max(10, self.latent_dim):
             self._fit()
 
     def _fit(self):
-        data = np.stack(self.storage, axis=0)  # [N, D]
-        mean = np.mean(data, axis=0)
-        self.mean = mean
-        centered = data.astype(np.float64, copy=False) - mean.astype(np.float64, copy=False)
-        denom = max(1, len(data) - 1)
-        cov = (centered.T @ centered) / denom
-        # Add small regularizer to ensure positive definiteness
+        n = len(self.storage)
+        if self._tracked_len != n:
+            self._rebuild_moments()
+        mean64 = self._sum / float(max(1, n))
+        self.mean = mean64.astype(self.storage[0].dtype, copy=False) if self.storage else mean64
+        denom = max(1, n - 1)
+        cov = (self._gram - float(n) * (mean64[:, None] * mean64[None, :])) / denom
+        # Enforce symmetry and add small regularizer to ensure positive definiteness
+        cov = 0.5 * (cov + cov.T)
         cov.flat[::self.latent_dim + 1] += 1e-4
         try:
-            self.inv_cov = np.linalg.inv(cov)
+            # Cholesky solve on SPD matrix is ~2.5x faster than general LU inv
+            chol = np.linalg.cholesky(cov)
+            inv_l = np.linalg.solve(chol, np.eye(self.latent_dim, dtype=np.float64))
+            self.inv_cov = inv_l.T @ inv_l
             self._fitted = True
         except np.linalg.LinAlgError:
             try:

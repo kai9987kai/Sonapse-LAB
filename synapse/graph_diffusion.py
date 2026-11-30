@@ -73,6 +73,8 @@ class ChebyshevGraphDiffusion(nn.Module):
         weights: Optional[torch.Tensor],
     ) -> None:
         """Constructs rescaled normalized Laplacian L_tilde as a sparse tensor."""
+        self._csr_cache_key: Optional[Tuple[int, int, int]] = None
+        self._scipy_csr: Any = None
         n = self.num_nodes
         if pre is None or post is None or pre.numel() == 0:
             # Fallback identity laplacian
@@ -103,21 +105,40 @@ class ChebyshevGraphDiffusion(nn.Module):
         edge_indices = torch.stack([post_t, pre_t], dim=0)
         self.register_buffer("laplacian_indices", edge_indices)
         self.register_buffer("laplacian_values", -norm_w)
+        self._csr_cache_key: Optional[Tuple[int, int, int]] = None
+        self._scipy_csr: Any = None
+
+    def _get_scipy_csr(self) -> Any:
+        if self.laplacian_indices.numel() == 0 or self.laplacian_values.numel() == 0:
+            return None
+        key = (
+            int(self.laplacian_indices.data_ptr()),
+            int(self.laplacian_values.data_ptr()),
+            int(self.num_nodes),
+        )
+        if self._csr_cache_key != key or self._scipy_csr is None:
+            from scipy import sparse
+            idx_np = self.laplacian_indices.detach().cpu().numpy()
+            val_np = self.laplacian_values.detach().cpu().numpy()
+            self._scipy_csr = sparse.csr_matrix(
+                (val_np, (idx_np[0], idx_np[1])),
+                shape=(self.num_nodes, self.num_nodes),
+                dtype=np.float32,
+            )
+            self._csr_cache_key = key
+        return self._scipy_csr
 
     def _sparse_laplacian_mm(self, x: torch.Tensor) -> torch.Tensor:
-        """Computes sparse L_tilde @ x."""
-        n = self.num_nodes
+        """Computes sparse L_tilde @ x via deepcopy-safe SciPy CSR SpMV on CPU (index_add fallback otherwise)."""
         if self.laplacian_indices.numel() == 0 or self.laplacian_values.numel() == 0:
-            return torch.zeros_like(x)
-
-        row = self.laplacian_indices[0]
-        col = self.laplacian_indices[1]
-        val = self.laplacian_values
-
-        # Sparse-dense vector multiplication: out[row] += val * x[col]
-        out = torch.zeros(n, dtype=torch.float32, device=x.device)
-        product = val * x[col]
-        out.scatter_add_(0, row, product)
+            return torch.zeros(self.num_nodes, dtype=torch.float32, device=x.device)
+        if x.device.type == "cpu":
+            csr = self._get_scipy_csr()
+            if csr is not None:
+                x_np = np.ascontiguousarray(x.detach().numpy(), dtype=np.float32)
+                return torch.from_numpy(csr @ x_np)
+        out = torch.zeros(self.num_nodes, dtype=torch.float32, device=x.device)
+        out.index_add_(0, self.laplacian_indices[0], self.laplacian_values * x[self.laplacian_indices[1]])
         return out
 
     def forward(

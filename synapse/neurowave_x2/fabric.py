@@ -217,35 +217,46 @@ class NeuroWaveX2Fabric(nn.Module):
         total_step_flops = 0.0
         generated_packets: List[NeuralPacket] = []
 
-        # 2. Encode and transmit packets along active routes (cache per-source encoding)
+        # 2. Encode and transmit packets along active routes (batched per-unique-source encoding)
         encoded_by_src: Dict[int, Optional[Tuple[Tuple[float, ...], Tuple[float, ...]]]] = {}
         topo_ver = self.topology_ctrl.topology_version
         basis_ver = self.hybrid_basis.basis_version
-        for src, dst in routes:
-            cached_src = encoded_by_src.get(src)
-            if cached_src is None and src not in encoded_by_src:
-                src_start = src * self.neurons_per_region
-                src_end = min(src_start + self.neurons_per_region, r.shape[0])
-                r_src = r[src_start:src_end]
-                if r_src.numel() == 0:
-                    encoded_by_src[src] = None
-                    continue
+        unique_srcs: List[int] = []
+        seen_srcs = set()
+        for src, _ in routes:
+            if src not in seen_srcs:
+                seen_srcs.add(src)
+                unique_srcs.append(src)
 
-                pooled_src = F.adaptive_avg_pool1d(r_src.reshape(1, 1, -1), self.pool_dim).reshape(self.pool_dim)
-                message = self.encoder(pooled_src)
+        valid_srcs: List[int] = []
+        pooled_list: List[torch.Tensor] = []
+        for src in unique_srcs:
+            src_start = src * self.neurons_per_region
+            src_end = min(src_start + self.neurons_per_region, r.shape[0])
+            r_src = r[src_start:src_end]
+            if r_src.numel() == 0:
+                encoded_by_src[src] = None
+                continue
+            valid_srcs.append(src)
+            pooled_list.append(F.adaptive_avg_pool1d(r_src.reshape(1, 1, -1), self.pool_dim).reshape(self.pool_dim))
 
-                # Determine payload and phase metadata based on protocol
+        if pooled_list:
+            batched_msgs = self.encoder(torch.stack(pooled_list, dim=0))
+            for idx_s, src in enumerate(valid_srcs):
+                message = batched_msgs[idx_s]
                 if spec.uses_spectral:
                     c_tuple, p_tuple = self.wave_channel.encode_wave_packet_payload(
                         message, src_region=src, band="theta"
                     )
-                    cached_src = (c_tuple, p_tuple if spec.uses_phase else ())
+                    encoded_by_src[src] = (c_tuple, p_tuple if spec.uses_phase else ())
                 elif spec.uses_phase:
                     p_val = self.wave_channel.phase_adapter.get_phase(src, band="theta")
-                    cached_src = (tuple(message.tolist()), (p_val,))
+                    encoded_by_src[src] = (tuple(message.tolist()), (p_val,))
                 else:
-                    cached_src = (tuple(message.tolist()), ())
-                encoded_by_src[src] = cached_src
+                    encoded_by_src[src] = (tuple(message.tolist()), ())
+
+        for src, dst in routes:
+            cached_src = encoded_by_src.get(src)
             if cached_src is None:
                 continue
             payload, phase_meta = cached_src

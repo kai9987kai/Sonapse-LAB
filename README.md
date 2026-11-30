@@ -386,6 +386,12 @@ The runtime provides toggleable research implementations of recent frontier tech
   Delta-thresholded event propagation engine tracking synaptic operations (SynOps) and theoretical energy speedup over dense matrix multiplication.
 - **18-Arm Factorial Ablation Engine & Unified Benchmark Suite (`synapse/ablation_engine.py`, `synapse/benchmark_suite.py`)**:
   18-condition ablation study isolating each architectural mechanism with bootstrap confidence intervals and reproducible scorecard receipts.
+- **Universal Fast-Weight Memory v2 (`synapse/ufwm/`)**:
+  Additive multi-head fast-weight memory uniting **MIRAS + Gated DeltaNet-2** decoupled channel-wise key-erase and value-write gates, **Titans** surprise momentum, **Chunkwise Parallel WY** triangular updates (verified to `< 1e-7` against sequential recurrence), and a **Residual Titans-MLP** analytical test-time subnetwork coupled to neuromodulators on the `NeuralGraftCommunicationBus` (`python -m synapse ufwm benchmark`).
+- **6-Family Custom Neuron Foundry (`synapse/custom_neurons.py`)**:
+  Additive synthetic and biophysical neuron populations (`FastWeightEngramNeuron`, `TriSomaProspectiveNeuron`, `PolychronousMyelinNeuron`, exponential-Euler `SubthresholdHopfResonatorNeuron`, `AstrocyticTripartiteMetabolicNeuron`, and `HyperbolicDendriticCoincidenceNeuron`) with zero-initialized residual graft integration (`python -m synapse neuron-foundry benchmark`).
+- **4-Engine Connectome Learning Suite (`synapse/connectome_learning.py`)**:
+  Combines literature-grounded **Prospective Configuration + NACA** (100% Dale's Law compliance) and **Laplacian-Preconditioned Newton-Schulz Credit Routing** with two original Sonapse designs: **Symbiotic Cross-Neuropil Co-Distillation & Antipode Null-Space Shield** and **Chronotopological Polychronous Consolidation + Trace Archaeology** (`python -m synapse connectome-learning benchmark`).
 
 All options are configurable in `SynapseConfig`, controllable via the web workbench HUD and settings, and fully preserved across mid-episode state checkpoints.
 

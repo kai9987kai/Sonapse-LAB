@@ -173,12 +173,12 @@ class LabRuntime:
                 self.plasticity_monitor.record_activity(features,step=self.total_steps+1)
                 plast_report=self.plasticity_monitor.evaluate_plasticity().to_dict()
                 self.last['experience_update']=self.agent.observe_transition(self.obs,reward,done,action=act)
-                self.last['memory_recall']=deepcopy(self.agent.last_memory_recall)
+                self.last['memory_recall']=_clone_plain(self.agent.last_memory_recall)
                 recon_telem=self.agent.memory_reconsolidation.get_summary()
                 recon_telem.pop('timestamp',None)
                 self.last['memory_reconsolidation']={
                     **recon_telem,
-                    'latest':deepcopy(self.agent.last_memory_reconciliation),
+                    'latest':_clone_plain(self.agent.last_memory_reconciliation),
                 }
                 self.agent.feedback(reward,done)
                 self.skill_library.record_transition(previous_observation,act,reward,self.obs,self.total_steps)
@@ -194,7 +194,7 @@ class LabRuntime:
                 **unc_est.to_dict(),
                 'ensemble_size':int(self.uncertainty_decomposer.ensemble_size),
                 'training_updates':int(self.uncertainty_updates),
-                'last_loss':deepcopy(self.uncertainty_last_loss),
+                'last_loss':_clone_plain(self.uncertainty_last_loss),
                 'ood_support_samples':len(self.uncertainty_decomposer.ood_detector.storage),
             }
             self.last['homeostasis']=self.agent.homeostasis.summary()

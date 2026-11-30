@@ -149,6 +149,10 @@ class IntegratedAgent:
         self.neurowave_x2=None
         self.dsag_channel=None
         self.neuroweave_channel=None
+        self.ufwm_channel=None
+        self.custom_neuron_graft=None
+        self.custom_neuron_channel=None
+        self.connectome_learning_orch=None
         self.sensory_fabric=None
         self.wpac=None
         self.wpac_programmer=None
@@ -348,6 +352,26 @@ class IntegratedAgent:
                 from .neuroweave.bridge import NeuroWeaveBusChannel
                 self.neuroweave_channel = NeuroWeaveBusChannel(neuroweave_spec, input_dim=int(self.brain.n))
                 self.graft_bus.register_channel("neuroweave", self.neuroweave_channel, gain=1.0)
+
+            ufwm_spec = getattr(self.config, 'ufwm', None)
+            if ufwm_spec is not None and ufwm_spec.enabled and self.ufwm_channel is None:
+                from .ufwm.bridge import UFWMBusChannel
+                self.ufwm_channel = UFWMBusChannel(ufwm_spec, input_dim=int(self.brain.n))
+                self.graft_bus.register_channel("ufwm", self.ufwm_channel, gain=1.0)
+
+            if getattr(self.config, 'custom_neurons', None) is True and self.custom_neuron_channel is None:
+                from .custom_neurons import CustomNeuronBusChannel, CustomNeuronFoundryGraft
+                self.custom_neuron_graft = CustomNeuronFoundryGraft(
+                    input_dim=int(self.brain.n), units_per_family=8, seed=self.config.seed
+                )
+                self.modules['custom_neuron_graft'] = self.custom_neuron_graft
+                self.custom_neuron_channel = CustomNeuronBusChannel(self.custom_neuron_graft)
+                self.graft_bus.register_channel("custom_neurons", self.custom_neuron_channel, gain=1.0)
+
+            if getattr(self.config, 'connectome_learning', None) is True and self.connectome_learning_orch is None:
+                from .connectome_learning import ConnectomeLearningOrchestrator
+                self.connectome_learning_orch = ConnectomeLearningOrchestrator(dim=32, seed=self.config.seed)
+                self.modules['connectome_learning_orch'] = self.connectome_learning_orch
 
             # Route unified communication fabric
             if self.graft_bus.enabled:
@@ -578,6 +602,9 @@ class IntegratedAgent:
         if getattr(self, 'memory_carrier_nexus', None) is not None: self.memory_carrier_nexus.reset()
         if getattr(self, 'cross_graft_engine', None) is not None: self.cross_graft_engine.reset()
         if getattr(self, 'comm_fabric', None) is not None: self.comm_fabric.reset()
+        if getattr(self, 'ufwm_channel', None) is not None: self.ufwm_channel.reset()
+        if getattr(self, 'custom_neuron_channel', None) is not None: self.custom_neuron_channel.reset()
+        if getattr(self, 'connectome_learning_orch', None) is not None: self.connectome_learning_orch.reset_episode()
         if getattr(self, 'neurowave_x2', None) is not None: self.neurowave_x2.reset()
         if getattr(self, 'overflow_mini_brain', None) is not None: self.overflow_mini_brain.reset_state()
         if getattr(self, 'selective_ssm', None) is not None: self.selective_ssm.reset_state()
@@ -650,6 +677,13 @@ class IntegratedAgent:
                 effective=self.astrocytes.modulate_graft_weights(effective,torch.as_tensor(self.graph.graft_pre,dtype=torch.long),self.brain.n)
             if getattr(self, 'neuroweave_channel', None) is not None and self.neuroweave_channel.enabled:
                 self.neuroweave_channel.observe_sensory(obs, camera=camera)
+            if getattr(self, 'ufwm_channel', None) is not None and self.ufwm_channel.enabled:
+                self.ufwm_channel.set_neuromodulation(
+                    surprisal=float(self.predictive.state.sensory_surprisal) if hasattr(self, 'predictive') else 0.0,
+                    dopamine=float(self.neuromod.state.dopamine) if hasattr(self, 'neuromod') else 0.5,
+                    acetylcholine=float(self.neuromod.state.acetylcholine) if hasattr(self, 'neuromod') else 0.5,
+                    astrocyte_ca=float(self.astrocytes.domains[0].calcium) if (hasattr(self, 'astrocytes') and self.astrocytes.domains) else 0.1,
+                )
             if getattr(self, 'graft_bus', None) is not None:
                 pre_ctx = torch.cat([o[:min(32, len(o))], self.hidden[0, :16], self.intent])
                 self.graft_bus.set_context(pre_ctx)
@@ -709,6 +743,8 @@ class IntegratedAgent:
             if self.fast_weight_memory is not None:
                 fmem_out, _ = self.fast_weight_memory(pooled.unsqueeze(0))
                 pooled = pooled + 0.05 * torch.tanh(fmem_out.squeeze(0))
+            if getattr(self, 'connectome_learning_orch', None) is not None:
+                pooled = pooled + 0.05 * self.connectome_learning_orch.propose_residual(pooled)
             criticality_info = None
             if getattr(self, 'criticality_homeostat', None) is not None:
                 pooled, criticality_info = self.criticality_homeostat.step(r.detach().numpy(), pooled, learn=learn)
@@ -900,6 +936,12 @@ class IntegratedAgent:
             self.last_telemetry['continual_backprop']={'enabled':True,**self.continual_backprop.get_metrics()}
         if self.fast_weight_memory is not None:
             self.last_telemetry['fast_weight_memory']={'enabled':True,**self.fast_weight_memory.get_metrics()}
+        if getattr(self, 'ufwm_channel', None) is not None:
+            self.last_telemetry['ufwm']=self.ufwm_channel.get_telemetry_dict()
+        if getattr(self, 'custom_neuron_channel', None) is not None:
+            self.last_telemetry['custom_neurons']=self.custom_neuron_channel.get_telemetry_dict()
+        if getattr(self, 'connectome_learning_orch', None) is not None:
+            self.last_telemetry['connectome_learning']=self.connectome_learning_orch.summary()
         if latent_reasoner_trace is not None:
             self.last_telemetry['latent_reasoner']={'engaged':True,'recurrent_depth':latent_reasoner_trace.recurrent_depth,'ponder_cost':latent_reasoner_trace.ponder_cost,'accumulated_halt':latent_reasoner_trace.accumulated_halt}
         self.last_telemetry['experience_planner']=planner_info
@@ -1262,6 +1304,21 @@ class IntegratedAgent:
             diagnostics['relational_memory'] = self.relational_memory.bind_step(state, executed, next_state)
         if getattr(self, 'active_inference', None) is not None:
             self.active_inference.update_beliefs(float(abs(reward)))
+        if getattr(self, 'custom_neuron_graft', None) is not None:
+            diagnostics['custom_neurons'] = self.custom_neuron_graft.update_from_outcome(
+                float(reward), float(diagnostics.get('prediction_error', 0.0))
+            )
+        if getattr(self, 'connectome_learning_orch', None) is not None:
+            diagnostics['connectome_learning'] = self.connectome_learning_orch.observe_transition(
+                torch.as_tensor(self.last_features[:32], dtype=torch.float32),
+                sensory_summary=torch.as_tensor(observation[:32], dtype=torch.float32),
+                reward=float(reward),
+                prediction_error=float(diagnostics.get('prediction_error', 0.0)),
+                dopamine=float(self.neuromod.state.dopamine) if hasattr(self, 'neuromod') else 0.5,
+                acetylcholine=float(self.neuromod.state.acetylcholine) if hasattr(self, 'neuromod') else 0.5,
+                hazard_shock=float(self.homeostasis.state.threat) if hasattr(self, 'homeostasis') else 0.0,
+                learn=True,
+            )
         self.pending_transition=None
         return diagnostics
     def feedback(self,reward,done=False):
@@ -1275,6 +1332,8 @@ class IntegratedAgent:
         self.episodic=(self.episodic+[{'reward':float(reward),'intent':self.intent.tolist(),'done':bool(done)}])[-128:]
         if getattr(self, 'neuroweave_channel', None) is not None and self.neuroweave_channel.enabled:
             self.neuroweave_channel.observe_outcome(float(reward), bool(done))
+        if getattr(self, 'ufwm_channel', None) is not None and self.ufwm_channel.enabled:
+            self.ufwm_channel.observe_outcome(float(reward))
     def prepare(self,features,targets,steps=1):
         x=torch.as_tensor(features,dtype=torch.float32); y=torch.as_tensor(targets,dtype=torch.float32)
         if x.ndim!=2 or x.shape[1]!=64 or y.shape!=(len(x),5) or not torch.isfinite(x).all() or not torch.isfinite(y).all(): raise ValueError('finite feature [N,64] and motor target [N,5] required')
@@ -1511,6 +1570,24 @@ class IntegratedAgent:
                         channels.pop('neuroweave', None)
         if getattr(self, 'frontier_hub', None) is not None and self.frontier_hub.enabled:
             state['frontier_v1'] = self.frontier_hub.export_state()
+        if getattr(self, 'ufwm_channel', None) is not None:
+            state['ufwm_v2'] = self.ufwm_channel.export_state()
+            for fabric_key in ('graft_bus', 'comm_fabric'):
+                fabric_state = state.get(fabric_key)
+                if isinstance(fabric_state, dict):
+                    channels = fabric_state.get('channels')
+                    if isinstance(channels, dict):
+                        channels.pop('ufwm', None)
+        if getattr(self, 'custom_neuron_channel', None) is not None:
+            state['custom_neurons_v1'] = self.custom_neuron_channel.export_state()
+            for fabric_key in ('graft_bus', 'comm_fabric'):
+                fabric_state = state.get(fabric_key)
+                if isinstance(fabric_state, dict):
+                    channels = fabric_state.get('channels')
+                    if isinstance(channels, dict):
+                        channels.pop('custom_neurons', None)
+        if getattr(self, 'connectome_learning_orch', None) is not None:
+            state['connectome_learning_v1'] = self.connectome_learning_orch.export_state()
         state['neurowave_x2']=self.neurowave_x2.export_state() if getattr(self,'neurowave_x2',None) is not None else None
         state['overflow_mini_brain']=self.overflow_mini_brain.state_dict() if getattr(self,'overflow_mini_brain',None) is not None else None
         state['selective_ssm']=self.selective_ssm.state_dict() if getattr(self,'selective_ssm',None) is not None else None
@@ -1569,6 +1646,16 @@ class IntegratedAgent:
                                     and saved_neuroweave.get('enabled') is True)
         additive_legacy_neuroweave = (getattr(self, 'neuroweave_channel', None) is not None
                                       and not saved_neuroweave_enabled)
+        saved_ufwm = saved_config.get('ufwm') if isinstance(saved_config, dict) else None
+        saved_ufwm_enabled = isinstance(saved_ufwm, dict) and saved_ufwm.get('enabled') is True
+        additive_legacy_ufwm = getattr(self, 'ufwm_channel', None) is not None and not saved_ufwm_enabled
+        saved_cn_enabled = isinstance(saved_config, dict) and saved_config.get('custom_neurons') is True
+        additive_legacy_cn = getattr(self, 'custom_neuron_channel', None) is not None and not saved_cn_enabled
+        if state.get('ufwm_v2') is not None:
+            if not saved_ufwm_enabled or getattr(self, 'ufwm_channel', None) is None:
+                raise ValueError('checkpoint UFWM state disagrees with agent/saved config')
+        elif saved_ufwm_enabled and getattr(self, 'ufwm_channel', None) is not None:
+            raise ValueError('UFWM-enabled checkpoint is missing its ufwm_v2 namespace')
         if state.get('neuroweave_v1') is not None:
             if not saved_neuroweave_enabled:
                 raise ValueError('checkpoint contains NEUROWEAVE state but its saved config does not enable NEUROWEAVE')
@@ -1587,7 +1674,7 @@ class IntegratedAgent:
                 self.brain.n = len(v['r'])
             if k in self.modules:
                 module_state = v
-                if k == 'graft_bus' and (additive_legacy_dsag or additive_legacy_neuroweave) and isinstance(v, dict):
+                if k == 'graft_bus' and (additive_legacy_dsag or additive_legacy_neuroweave or additive_legacy_ufwm or additive_legacy_cn) and isinstance(v, dict):
                     # The old bus has no context-gate parameters for the new
                     # channel. Carry only those fresh parameters forward; all
                     # other missing or unexpected tensors still fail strictly.
@@ -1595,7 +1682,9 @@ class IntegratedAgent:
                     current_state = self.modules[k].state_dict()
                     additive_prefixes = tuple(prefix for prefix, on in (
                         ('context_gates.dsag.', additive_legacy_dsag),
-                        ('context_gates.neuroweave.', additive_legacy_neuroweave)) if on)
+                        ('context_gates.neuroweave.', additive_legacy_neuroweave),
+                        ('context_gates.ufwm.', additive_legacy_ufwm),
+                        ('context_gates.custom_neurons.', additive_legacy_cn)) if on)
                     for key, value in current_state.items():
                         if key.startswith(additive_prefixes) and key not in module_state:
                             module_state[key] = value.detach().clone()
@@ -1715,6 +1804,12 @@ class IntegratedAgent:
         if state.get('frontier_v1') is not None or getattr(self, 'frontier_hub', None) is not None:
             from .frontier.bridge import import_agent_frontier
             import_agent_frontier(self, state)
+        if state.get('ufwm_v2') is not None and getattr(self, 'ufwm_channel', None) is not None:
+            self.ufwm_channel.import_state(state['ufwm_v2'])
+        if state.get('custom_neurons_v1') is not None and getattr(self, 'custom_neuron_channel', None) is not None:
+            self.custom_neuron_channel.import_state(state['custom_neurons_v1'])
+        if state.get('connectome_learning_v1') is not None and getattr(self, 'connectome_learning_orch', None) is not None:
+            self.connectome_learning_orch.import_state(state['connectome_learning_v1'])
         if getattr(self,'neurowave_x2',None) is not None and state.get('neurowave_x2') is not None:
             self.neurowave_x2.import_state(state['neurowave_x2'])
         if getattr(self,'overflow_mini_brain',None) is not None and state.get('overflow_mini_brain') is not None:

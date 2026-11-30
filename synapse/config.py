@@ -143,8 +143,26 @@ class SynapseConfig:
     # Frontier Pack (synapse/frontier): additive, default-off read-only
     # observers and opt-in graft optimizer. Omitted from to_dict() when None.
     frontier: object | None = None
+    # Universal Fast-Weight Memory v2 (synapse/ufwm), Custom Neuron Foundry
+    # (synapse/custom_neurons), and Connectome Learning Suite (synapse/connectome_learning):
+    # omitted from to_dict() when None so default-off checkpoints stay byte-identical.
+    ufwm: object | None = None
+    custom_neurons: bool | None = None
+    connectome_learning: bool | None = None
 
     def __post_init__(self):
+        if self.ufwm is not None:
+            from .ufwm.spec import UFWMSpecV1
+            if isinstance(self.ufwm, dict):
+                object.__setattr__(self, 'ufwm', UFWMSpecV1.from_dict(self.ufwm))
+            elif isinstance(self.ufwm, bool):
+                object.__setattr__(self, 'ufwm', UFWMSpecV1(enabled=self.ufwm, seed=self.seed))
+            elif not isinstance(self.ufwm, UFWMSpecV1):
+                raise ValueError('ufwm must be a UFWMSpecV1, bool, or mapping')
+        if self.custom_neurons is not None and type(self.custom_neurons) is not bool:
+            raise ValueError('custom_neurons must be a boolean or None')
+        if self.connectome_learning is not None and type(self.connectome_learning) is not bool:
+            raise ValueError('connectome_learning must be a boolean or None')
         if self.frontier is not None:
             from .frontier.bridge import coerce_frontier_spec
             object.__setattr__(self, 'frontier', coerce_frontier_spec(self.frontier))
@@ -259,6 +277,7 @@ class SynapseConfig:
     @classmethod
     def frontier_apex(cls, total_neurons: int = 9000, seed: int = 7, task: str = 'forage', **kwargs) -> 'SynapseConfig':
         """Omnibus configuration activating all frontier cognitive, neuromorphic, and SANCF communication features."""
+        from .ufwm.spec import UFWMSpecV1
         cfg_dict = dict(
             seed=seed,
             total_neurons=total_neurons,
@@ -315,6 +334,9 @@ class SynapseConfig:
             transfer_entropy=True,
             compute_threads=min(4, os.cpu_count() or 1),
             connectome_mode='prefer_authentic',
+            ufwm=UFWMSpecV1.max_preset(seed=seed),
+            custom_neurons=True,
+            connectome_learning=True,
         )
         cfg_dict.update(kwargs)
         return cls(**cfg_dict)
@@ -325,6 +347,7 @@ class SynapseConfig:
         from .dsag.config import DSAGSpecV1
         from .frontier.spec import FrontierSpecV1
         from .neuroweave.spec import NeuroWeaveSpecV1
+        from .ufwm.spec import UFWMSpecV1
 
         cfg_dict = dict(
             seed=seed,
@@ -432,6 +455,9 @@ class SynapseConfig:
                 seed=seed, neurons=min(256, max(48, int(total_neurons) // 32))),
             # Read-only frontier observers: strictly trajectory-neutral.
             frontier=FrontierSpecV1.max_preset(seed=seed),
+            ufwm=UFWMSpecV1.max_preset(seed=seed),
+            custom_neurons=True,
+            connectome_learning=True,
         )
         cfg_dict.update(kwargs)
         return cls(**cfg_dict)
@@ -457,6 +483,14 @@ class SynapseConfig:
             d.pop('frontier')
         else:
             d['frontier'] = self.frontier.to_dict()
+        if self.ufwm is None:
+            d.pop('ufwm')
+        else:
+            d['ufwm'] = self.ufwm.to_dict()
+        if self.custom_neurons is None:
+            d.pop('custom_neurons')
+        if self.connectome_learning is None:
+            d.pop('connectome_learning')
         return d
 
     def max_tandem_feature_audit(self):
@@ -490,6 +524,18 @@ class SynapseConfig:
         fr_on, fr_off = frontier_audit_entries(self.frontier)
         enabled.extend(fr_on)
         disabled.extend(fr_off)
+        if self.ufwm is not None and getattr(self.ufwm, 'enabled', False):
+            enabled.append('ufwm_v2')
+        else:
+            disabled.append('ufwm_v2')
+        if self.custom_neurons is True:
+            enabled.append('custom_neurons_v1')
+        else:
+            disabled.append('custom_neurons_v1')
+        if self.connectome_learning is True:
+            enabled.append('connectome_learning_v1')
+        else:
+            disabled.append('connectome_learning_v1')
         return {
             'schema': 'max-tandem-feature-audit-v1',
             'enabled_count': len(enabled),
@@ -506,6 +552,9 @@ class SynapseConfig:
             'dsag': None,
             'neuroweave': None,
             'frontier': None,
+            'ufwm': None,
+            'custom_neurons': None,
+            'connectome_learning': None,
             'experience_planning': False, 'surprise_memory': True, 'experience_horizon': 1,
             'experimental_cognition': False, 'continual_backprop': False,
             'fast_weight_memory': False, 'dormant_lifecycle': True,
@@ -569,6 +618,22 @@ class SynapseConfig:
         from .frontier.bridge import normalize_saved_frontier
         if not normalize_saved_frontier(self.frontier, normalized):
             return False
+        if self.ufwm is not None and getattr(self.ufwm, 'enabled', False):
+            saved_ufwm = normalized.get('ufwm')
+            if saved_ufwm is None:
+                normalized['ufwm'] = self.ufwm
+            elif isinstance(saved_ufwm, dict):
+                from .ufwm.spec import UFWMSpecV1
+                try:
+                    saved_ufwm_spec = UFWMSpecV1.from_dict(saved_ufwm)
+                except (TypeError, ValueError):
+                    return False
+                if not saved_ufwm_spec.enabled:
+                    normalized['ufwm'] = self.ufwm
+        if self.custom_neurons is True and normalized.get('custom_neurons') in (None, False):
+            normalized['custom_neurons'] = True
+        if self.connectome_learning is True and normalized.get('connectome_learning') in (None, False):
+            normalized['connectome_learning'] = True
         try:
             restored = type(self)(**normalized)
         except (TypeError, ValueError):

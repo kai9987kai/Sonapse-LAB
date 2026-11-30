@@ -7898,6 +7898,34 @@ if ($('neuroweave')) {
     return perf;
   }
 
+  async function nextgenRefresh() {
+    const host = $('nextgen-live-grid');
+    if (!host) return;
+    const [ufwm, neurons, clearn] = await Promise.all([
+      api('ufwm/status'),
+      api('neurons/catalog'),
+      api('connectome-learning/catalog'),
+    ]);
+    host.textContent = '';
+    const cards = [
+      ['UFWM v2 channel', ufwm.enabled ? `Active (${ufwm.telemetry?.mode || 'hybrid_universal'})` : `Default off (${(ufwm.modes || []).length} modes ready)`],
+      ['UFWM inner updates', ufwm.telemetry ? ufwm.telemetry.inner_updates : 0],
+      ['Custom neuron families', `${neurons.count || 0} families (${neurons.live_graft?.enabled ? 'graft active' : 'default off'})`],
+      ['Connectome learning suite', `${clearn.count || 0} engines (${clearn.live_orchestrator?.enabled ? 'active' : 'default off'})`],
+    ];
+    cards.forEach(([k, v]) => {
+      const card = document.createElement('div');
+      const s = document.createElement('strong');
+      s.textContent = k;
+      card.appendChild(s);
+      const d = document.createElement('div');
+      d.className = 'muted';
+      d.textContent = String(v);
+      card.appendChild(d);
+      host.appendChild(card);
+    });
+  }
+
   async function frlRefresh() {
     await frlLoadCatalog();
     const [status, obs, syn, perf] = await Promise.all([
@@ -7910,6 +7938,7 @@ if ($('neuroweave')) {
     frlRenderObservers(obs);
     frlRenderSynthesis(syn);
     perfRenderLive(perf);
+    await nextgenRefresh();
   }
 
   async function frlWaitJob(jobId) {
@@ -7956,6 +7985,28 @@ if ($('neuroweave')) {
     show('perf-bench-out', receipt);
     $('perf-bench-status').textContent = `Completed ${mode} benchmark · digest=${String(receipt.digest || '').slice(0, 12)} (verified isolated run).`;
     await perfRefresh();
+  });
+  if ($('nextgen-refresh')) $('nextgen-refresh').onclick = () => action(nextgenRefresh);
+  if ($('ufwm-bench-run')) $('ufwm-bench-run').onclick = () => action(async () => {
+    $('nextgen-status').textContent = 'Running 6-arm UFWM v2 associative & remapping benchmark…';
+    const r = await api('ufwm/benchmark', { steps: 48, seed: 7 });
+    show('nextgen-bench-out', r);
+    $('nextgen-status').textContent = `UFWM v2 benchmark complete · hybrid MSE=${r.arms?.hybrid_universal?.mean_recall_mse} · WY equiv=${r.chunk_wy_equivalence?.equivalent} · digest=${String(r.digest || '').slice(0, 12)}.`;
+    await nextgenRefresh();
+  });
+  if ($('neurons-bench-run')) $('neurons-bench-run').onclick = () => action(async () => {
+    $('nextgen-status').textContent = 'Running 6-family Custom Neuron Foundry multi-regime benchmark…';
+    const r = await api('neurons/benchmark', { steps: 60, units: 12, seed: 7 });
+    show('nextgen-bench-out', r);
+    $('nextgen-status').textContent = `Neuron Foundry complete · winners: coincidence=${r.task_winners?.delayed_coincidence}, freq=${r.task_winners?.frequency_selectivity}, context=${r.task_winners?.nonstationary_context_switch} · digest=${String(r.digest || '').slice(0, 12)}.`;
+    await nextgenRefresh();
+  });
+  if ($('connlearn-bench-run')) $('connlearn-bench-run').onclick = () => action(async () => {
+    $('nextgen-status').textContent = 'Running 4-engine Connectome Learning continual benchmark…';
+    const r = await api('connectome-learning/benchmark', { steps: 48, seed: 7 });
+    show('nextgen-bench-out', r);
+    $('nextgen-status').textContent = `Connectome Learning complete · Dale=${r.prospective_dale_compliance_pct}% · NACA retention=${r.arms?.prospective_naca?.mean_retention_ratio} · digest=${String(r.digest || '').slice(0, 12)}.`;
+    await nextgenRefresh();
   });
   $('frl-exp-run').onclick = () => action(async () => {
     await frlLoadCatalog();
